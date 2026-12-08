@@ -91,6 +91,7 @@ from .stats import (
     list_run_candidates,
     list_transfers,
     plan_balances,
+    quota_inversion,
 )
 from .validation import DatasetValidationError, ValidationIssue
 
@@ -555,6 +556,10 @@ def create_app(
     @app.get("/api/runs/{run_id}/stats")
     def run_stats(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
         return compute_stats(conn, run_id)
+
+    @app.get("/api/runs/{run_id}/quota-inversion")
+    def run_quota_inversion(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        return quota_inversion(conn, run_id)
 
     @app.get("/api/runs/{run_id}/export/{kind}")
     def run_export(run_id: int, kind: str, conn: sqlite3.Connection = Depends(get_db)):

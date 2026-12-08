@@ -21,6 +21,7 @@
     resultsRunId: null,
     resultsTab: "candidate",
     stats: null,
+    statsInversion: null,
     statsPlanFilter: "",
     statsPlanBatch: "",
     admissionsPage: 1,
@@ -1335,8 +1336,12 @@
       return;
     }
     state.resultsRunId = run.id;
-    const stats = await api(`/api/runs/${run.id}/stats`);
+    const [stats, inversion] = await Promise.all([
+      api(`/api/runs/${run.id}/stats`),
+      api(`/api/runs/${run.id}/quota-inversion`).catch(() => null),
+    ]);
     state.stats = stats;
+    state.statsInversion = inversion;
     setView(`
       <div class="page-head">
         <div><h1 class="page-title">统计分析</h1><div class="page-sub">招生计划完成率、录取人数、分数分布、各计划最低录取分与末位考生。统计口径与明细分离。</div></div>
@@ -1386,6 +1391,20 @@
           <div class="bars" style="max-height:330px;overflow:auto">${s.histogram.map((b) => `<div class="bar-row"><div class="bar-label">${esc(b.range)}</div><div class="bar-track"><div class="bar-fill" style="width:${Math.max(1, (b.total / maxHist) * 100)}%"></div></div><div class="bar-meta">${fmt(b.total)} / 录取 ${fmt(b.admitted)}</div></div>`).join("")}</div>
         </div></div>
       </div>
+
+      <div class="card" style="margin-top:16px"><div class="card-head"><div><div class="card-title">名额分配与统招的低分倒挂</div><div class="card-sub">同一高中：分给某初中的名额分配最低分高于该校第三批统招最低分，即为倒挂</div></div><div class="small muted">${(() => { const inv = state.statsInversion; if (!inv) return "统计不可用"; return `共 ${fmt(inv.count)} 组 · 倒挂 ${fmt(inv.inverted)} 组${inv.max_diff > 0 ? ` · 最大差 ${inv.max_diff} 分` : ""}`; })()}</div></div><div class="card-body tight">
+        <div class="table-wrap" style="max-height:340px"><table><thead><tr><th>高中</th><th>生源初中</th><th class="right">名额分配最低分</th><th class="right">统招最低分</th><th class="right">差值</th><th>判定</th></tr></thead><tbody>
+          ${(() => {
+            const rows = (state.statsInversion && state.statsInversion.rows) || [];
+            if (!rows.length) return `<tr><td colspan="6"><div class="empty">该校组没有可比较的名额分配与统招录取记录</div></td></tr>`;
+            return rows.slice(0, 30).map((r) => {
+              const cls = r.diff > 0 ? "badge-bad" : (r.diff === 0 ? "badge-muted" : "badge-ok");
+              const text = r.diff > 0 ? "倒挂" : (r.diff === 0 ? "持平" : "正常");
+              return `<tr><td><strong>${esc(r.high_school_name)}</strong><div class="small muted">${esc(r.high_school_code)}</div></td><td>${esc(r.middle_school_name)}<div class="small muted">${esc(r.middle_school_code)}</div></td><td class="right">${fmt(r.quota_min_score)}</td><td class="right">${fmt(r.unified_min_score)}</td><td class="right">${r.diff > 0 ? "+" : ""}${fmt(r.diff)}</td><td><span class="badge ${cls}">${text}</span></td></tr>`;
+            }).join("");
+          })()}
+        </tbody></table></div>
+      </div></div>
 
       <div class="card" style="margin-top:16px"><div class="card-head"><div><div class="card-title">高中统计</div><div class="card-sub">学校总体统计与分批统计分开计算；最低录取分与末位考生分别计算</div></div></div><div class="card-body tight">
         <div class="table-wrap" style="max-height:420px"><table><thead><tr><th>高中</th><th>类型</th><th class="right">初始</th><th class="right">有效</th><th class="right">录取</th><th class="right">余额</th><th class="right">完成率</th><th class="right">最低分</th><th>末位考生</th></tr></thead><tbody>

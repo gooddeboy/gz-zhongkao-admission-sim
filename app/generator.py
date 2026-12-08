@@ -120,6 +120,7 @@ def generate_dataset(
     delta: int = 40,
     city_line: int = 492,
     auto_g1: bool = False,
+    return_strength: bool = False,
 ) -> Dataset:
     rng = random.Random(seed)
     if middle_count < 1 or high_count < 1 or candidate_count < 1:
@@ -143,20 +144,24 @@ def generate_dataset(
     high_prestige: dict[int, float] = {}
     batch3_count = max(1, int(high_count * 2 / 3))
     batch4_count = high_count - batch3_count
+    # 学位总量与考生数挂钩：按“每个考生约 0.6 个学位”投放，
+    # 保证是竞争性市场，录取线才有意义（现实广州约 0.5）。
+    avg_plan = max(16, int(round(candidate_count / max(1, high_count) * 0.60)))
     for i in range(1, high_count + 1):
         is_batch3 = i <= batch3_count
         district = DISTRICTS[(i - 1) % len(DISTRICTS)]
         if is_batch3:
-            total = rng.randint(300, 800)
             has_auto = rng.random() < 0.6
             prestige = min(1.0, max(0.35, rng.gauss(0.68, 0.18)))
+            # 强校名额紧、弱校名额松：计划规模与强弱负相关
+            total = max(12, int(round(avg_plan * (1.45 - prestige) + rng.randint(-3, 3))))
             category = "示范性"
             intake = 3
             name = f"{district}第{(i - 1) // len(DISTRICTS) + 1:02d}示范性高中"
         else:
-            total = rng.randint(200, 500)
             has_auto = False
             prestige = min(0.75, max(0.15, rng.gauss(0.42, 0.15)))
+            total = max(10, int(round(avg_plan * (1.15 - prestige * 0.8) + rng.randint(-3, 3))))
             category = "非示范"
             intake = 4
             name = f"{district}第{(i - 1) // len(DISTRICTS) + 1:02d}普通高中"
@@ -288,20 +293,47 @@ def generate_dataset(
             volunteers.append(Volunteer(candidate_id=q.candidate_id, batch=1, seq=1, high_school_id=q.high_school_id))
             batch1_filled.add(q.candidate_id)
 
-    # 第三批偏好：按梯度准备候选高中列表
-    batch3_highs = [h for h in high_schools.values() if h.intake_batch == 3]
-    batch4_highs = [h for h in high_schools.values() if h.intake_batch == 4]
-    pref_by_band: dict[int, list[int]] = {}
-    for band in range(1, max_band + 1):
-        target = 1.0 - (band - 1) * 0.13
-        ranked = sorted(
-            batch3_highs,
-            key=lambda h: abs(high_prestige[h.id] - target) + rng.random() * 0.30,
-        )
-        pref_by_band[band] = [h.id for h in ranked[: min(30, len(ranked))]]
+    # 第三/四批偏好：按学校强弱分档，志愿按「冲—稳—保」逐档递减
+    def _build_tiers(highs, max_tiers: int = 4) -> list[list[int]]:
+        ranked = sorted(highs, key=lambda h: (-high_prestige[h.id], h.id))
+        if not ranked:
+            return []
+        k = max(2, min(max_tiers, len(ranked) // 3 or 2))
+        size = math.ceil(len(ranked) / k)
+        return [[h.id for h in ranked[i:i + size]] for i in range(0, len(ranked), size)]
 
-    batch4_pref = [h.id for h in batch4_highs]
-    rng.shuffle(batch4_pref)
+    def _pick_by_tiers(tiers, seq_tiers, k, rnd) -> list[int]:
+        """按给定档位序列取 k 所，档位只能停或降，不会回升；取完按强弱排序。"""
+        chosen: list[int] = []
+        used: set[int] = set()
+        for i in range(k):
+            j = seq_tiers[i]
+            pool = [h for h in tiers[j] if h not in used]
+            while not pool and j + 1 < len(tiers):
+                j += 1
+                pool = [h for h in tiers[j] if h not in used]
+            if not pool:
+                break
+            pick = pool[rnd.randrange(len(pool))]
+            chosen.append(pick)
+            used.add(pick)
+        # 志愿顺序 = 学校强弱顺序：抽到哪几所是随机的，排序不是
+        chosen.sort(key=lambda hid: (-high_prestige[hid], hid))
+        return chosen
+
+    def _pick_random(tiers, k, rnd) -> list[int]:
+        """少量考生就是乱填的——从靠前几档里随机抽，用来制造真实滑档。"""
+        pool = [h for t in tiers[:2] for h in t]
+        if not pool:
+            return []
+        k = min(k, len(pool))
+        return rnd.sample(pool, k)
+
+    batch3_tiers = _build_tiers([h for h in high_schools.values() if h.intake_batch == 3])
+    batch4_tiers = _build_tiers([h for h in high_schools.values() if h.intake_batch == 4], max_tiers=2)
+    PATTERN3 = (-1, 0, 0, 1, 1, 2)   # 冲 → 稳 → 保 → 兜
+    PATTERN4 = (0, 0, 1, 1, 1, 1)
+    SLOPPY_RATIO = 0.08              # 保留少量"不合理填报"，滑档案例才有素材
 
     for c in candidates.values():
         # 第二批：只能从本校获得的名额中选
@@ -316,31 +348,38 @@ def generate_dataset(
             for seq, hid in enumerate(chosen, start=1):
                 volunteers.append(Volunteer(candidate_id=c.id, batch=2, seq=seq, high_school_id=hid))
 
-        # 第三批：梯度匹配的偏好高中
+        # 第三批：按锚点档位「冲—稳—保」逐档递减
         band = None
         if c.score >= city_line:
             if c.score >= g1:
                 band = 1
             else:
                 band = 2 + (g1 - c.score - 1) // delta
-        if band is not None and band <= max_band:
+        if band is not None and band <= max_band and batch3_tiers:
             prob = 0.90 if band <= 4 else 0.70
             if rng.random() < prob:
                 k = rng.choices([1, 2, 3, 4, 5, 6], weights=[0.12, 0.16, 0.20, 0.20, 0.17, 0.15])[0]
-                pool = pref_by_band.get(band, [])
-                k = min(k, len(pool))
-                chosen = rng.sample(pool[: min(12, len(pool))], k) if k else []
-                chosen.sort(key=lambda hid: pool.index(hid) + rng.random() * 0.8)
+                if rng.random() < SLOPPY_RATIO:
+                    chosen = _pick_random(batch3_tiers, k, rng)
+                else:
+                    anchor = min(len(batch3_tiers) - 1, (band - 1) // 2)
+                    seq_tiers = [
+                        max(0, min(len(batch3_tiers) - 1, anchor + d)) for d in PATTERN3
+                    ]
+                    chosen = _pick_by_tiers(batch3_tiers, seq_tiers, k, rng)
                 for seq, hid in enumerate(chosen, start=1):
                     volunteers.append(Volunteer(candidate_id=c.id, batch=3, seq=seq, high_school_id=hid))
 
-        # 第四批：低分考生更倾向填保底
-        if batch4_pref:
+        # 第四批：同样逐档递减，低分考生更倾向填保底
+        if batch4_tiers:
             prob = 0.35 if c.score >= g1 else (0.55 if c.score >= g1 - 2 * delta else 0.75)
             if rng.random() < prob:
                 k = rng.choices([1, 2, 3, 4, 5, 6], weights=[0.18, 0.20, 0.20, 0.18, 0.14, 0.10])[0]
-                k = min(k, len(batch4_pref))
-                chosen = rng.sample(batch4_pref[: min(20, len(batch4_pref))], k) if k else []
+                if rng.random() < SLOPPY_RATIO:
+                    chosen = _pick_random(batch4_tiers, k, rng)
+                else:
+                    seq_tiers = [min(len(batch4_tiers) - 1, d) for d in PATTERN4]
+                    chosen = _pick_by_tiers(batch4_tiers, seq_tiers, k, rng)
                 for seq, hid in enumerate(chosen, start=1):
                     volunteers.append(Volunteer(candidate_id=c.id, batch=4, seq=seq, high_school_id=hid))
 
@@ -353,6 +392,9 @@ def generate_dataset(
         qualifications=qualifications,
         volunteers=volunteers,
     )
+    if return_strength:
+        # 供测试使用：学校固有强弱不进数据库，只在生成侧暴露
+        return ds.build_indexes(), high_prestige
     return ds.build_indexes()
 
 

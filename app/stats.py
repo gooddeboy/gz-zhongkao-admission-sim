@@ -353,6 +353,63 @@ def list_events(
 # ---------------------------------------------------------------------------
 
 
+def quota_inversion(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
+    """名额分配 vs 统招 的最低录取分对比（任务书七·检查问题 5）。
+
+    对每个「高中 × 生源初中」的名额分配计划，取该计划的最低录取分；
+    与该高中第三批统招的最低录取分比较。名额分配线更高即为「倒挂」。
+    """
+    get_run(conn, run_id)
+    rows = conn.execute(
+        """
+        SELECT p.id AS plan_id, p.batch, p.high_school_id, p.middle_school_id,
+               MIN(a.score) AS min_score
+        FROM admission_plans p
+        JOIN run_admissions a ON a.plan_id = p.id AND a.run_id = ?
+        GROUP BY p.id
+        """,
+        (run_id,),
+    ).fetchall()
+
+    unified: dict[int, int] = {}
+    quota: dict[tuple[int, int], int] = {}
+    for r in rows:
+        if r["batch"] == 3:
+            unified[r["high_school_id"]] = r["min_score"]
+        elif r["batch"] == 2 and r["middle_school_id"] is not None:
+            quota[(r["high_school_id"], r["middle_school_id"])] = r["min_score"]
+
+    highs = {r["id"]: dict(r) for r in conn.execute("SELECT id, code, name FROM high_schools")}
+    middles = {r["id"]: dict(r) for r in conn.execute("SELECT id, code, name FROM middle_schools")}
+
+    out: list[dict[str, Any]] = []
+    for (hid, mid), qmin in quota.items():
+        umin = unified.get(hid)
+        if umin is None:
+            continue  # 该校没有第三批统招录取记录，无法比较
+        h, m = highs.get(hid, {}), middles.get(mid, {})
+        out.append(
+            {
+                "high_school_id": hid,
+                "high_school_code": h.get("code", ""),
+                "high_school_name": h.get("name", ""),
+                "middle_school_id": mid,
+                "middle_school_code": m.get("code", ""),
+                "middle_school_name": m.get("name", ""),
+                "quota_min_score": qmin,
+                "unified_min_score": umin,
+                "diff": qmin - umin,
+            }
+        )
+    out.sort(key=lambda r: (-r["diff"], r["high_school_code"], r["middle_school_code"]))
+    return {
+        "rows": out,
+        "count": len(out),
+        "inverted": sum(1 for r in out if r["diff"] > 0),
+        "max_diff": out[0]["diff"] if out else None,
+    }
+
+
 def compute_stats(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     run = get_run(conn, run_id)
     meta = get_meta(conn)
