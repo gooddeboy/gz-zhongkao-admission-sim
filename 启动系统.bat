@@ -3,11 +3,20 @@ chcp 936 >nul
 title 中考录取模拟系统
 cd /d "%~dp0"
 
-where python >nul 2>nul
-if errorlevel 1 (
+set "PYTHON="
+if exist ".venv\Scripts\python.exe" set "PYTHON=.venv\Scripts\python.exe"
+if not defined PYTHON (
+    python --version >nul 2>nul
+    if not errorlevel 1 set "PYTHON=python"
+)
+if not defined PYTHON (
+    py -3 --version >nul 2>nul
+    if not errorlevel 1 set "PYTHON=py -3"
+)
+if not defined PYTHON (
     echo.
-    echo 未找到 Python，请先安装 Python 3.10 及以上版本，
-    echo 安装时勾选 Add Python to PATH。
+    echo 未找到可用的 Python，请先安装 Python 3.10 及以上版本，
+    echo 安装时勾选 Add Python to PATH，或先在项目目录创建 .venv。
     echo.
     pause
     exit /b 1
@@ -31,7 +40,7 @@ echo   保持此窗口打开；关闭窗口即可停止服务。
 echo ============================================================
 echo.
 
-python run.py
+%PYTHON% run.py
 
 echo.
 echo 服务已停止。按任意键关闭窗口。

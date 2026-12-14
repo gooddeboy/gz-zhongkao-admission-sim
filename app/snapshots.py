@@ -18,6 +18,8 @@ from .engine import Dataset
 
 
 class _HashWriter:
+    """在写入底层文件的同时计算压缩后文件的 SHA-256。"""
+
     def __init__(self, raw) -> None:
         self.raw = raw
         self.sha = hashlib.sha256()
@@ -30,6 +32,35 @@ class _HashWriter:
 
     def flush(self) -> None:
         self.raw.flush()
+
+
+class _TextBuffer:
+    """把大量细碎的字符串写入合并成较大的 UTF-8 块。
+
+    快照序列化会逐行产生数十万次小写入；合并后可以显著减少
+    gzip 与哈希对象的调用次数，不改变序列化文本内容。
+    """
+
+    def __init__(self, write_bytes, limit: int = 256 * 1024) -> None:
+        self._write_bytes = write_bytes
+        self._limit = limit
+        self._parts: list[str] = []
+        self._size = 0
+
+    def write(self, text: str) -> None:
+        if not text:
+            return
+        self._parts.append(text)
+        self._size += len(text)
+        if self._size >= self._limit:
+            self.flush()
+
+    def flush(self) -> None:
+        if not self._parts:
+            return
+        self._write_bytes("".join(self._parts).encode("utf-8"))
+        self._parts.clear()
+        self._size = 0
 
 
 def _write_sections(w, ds: Dataset) -> None:
@@ -73,24 +104,52 @@ def _write_sections(w, ds: Dataset) -> None:
     w("]")
 
 
+def write_dataset_snapshot_with_input_hash(
+    ds: Dataset, path: str
+) -> tuple[str, int, str]:
+    """写完整快照（含运行参数），同时返回文件哈希与输入哈希。
+
+    返回 ``(压缩文件 SHA-256, 压缩后字节数, 规范化输入 SHA-256)``。
+    输入哈希与文件哈希在同一次序列化过程中计算，避免对大快照重复
+    遍历和重复 JSON 序列化：前者基于规范化 UTF-8 文本，后者基于
+    最终写入磁盘的 gzip 字节。
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    input_hasher = hashlib.sha256()
+    with open(path, "wb") as raw:
+        # 直接对压缩后的文件字节做哈希，使 snapshot_sha256 真正对应下载文件。
+        file_writer = _HashWriter(raw)
+        with gzip.GzipFile(
+            fileobj=file_writer, mode="wb", mtime=0, compresslevel=6
+        ) as gz:
+            file_text = _TextBuffer(gz.write)
+            input_text = _TextBuffer(input_hasher.update)
+
+            file_text.write('{"params":')
+            file_text.write(
+                json.dumps(ds.params.to_dict(), ensure_ascii=False, sort_keys=True)
+            )
+            file_text.write(",")
+            input_text.write("{")
+
+            def both(text: str) -> None:
+                file_text.write(text)
+                input_text.write(text)
+
+            _write_sections(both, ds)
+            input_text.write("}")
+            file_text.write("}")
+            file_text.flush()
+            input_text.flush()
+            gz.flush()
+        file_writer.flush()
+    return file_writer.sha.hexdigest(), os.path.getsize(path), input_hasher.hexdigest()
+
+
 def write_dataset_snapshot(ds: Dataset, path: str) -> tuple[str, int]:
     """写完整快照（含运行参数），返回 (文件 sha256, 压缩后字节数)。"""
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with open(path, "wb") as raw:
-        with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
-            writer = _HashWriter(gz)
-
-            def w(text: str) -> None:
-                writer.write(text.encode("utf-8"))
-
-            w('{"params":')
-            w(json.dumps(ds.params.to_dict(), ensure_ascii=False, sort_keys=True))
-            w(",")
-            _write_sections(w, ds)
-            w("}")
-            gz.flush()
-            writer.flush()
-    return writer.sha.hexdigest(), os.path.getsize(path)
+    sha, size, _ = write_dataset_snapshot_with_input_hash(ds, path)
+    return sha, size
 
 
 def compute_input_hash(ds: Dataset) -> str:

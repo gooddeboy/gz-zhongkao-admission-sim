@@ -9,8 +9,8 @@ import sqlite3
 from collections import defaultdict
 from typing import Any, Optional
 
-from .db import NotFoundError, get_meta, get_run, load_dataset
-from .engine import BATCH_NAMES, Params, gradient_band, max_gradient_band
+from .db import NotFoundError, get_meta, get_run
+from .engine import BATCH_NAMES, gradient_band, max_gradient_band
 
 
 def _detail(row: sqlite3.Row) -> list[dict[str, Any]]:
@@ -215,15 +215,26 @@ def list_admissions(
     }
 
 
-def _admissions_by_plan(conn: sqlite3.Connection, run_id: int) -> dict[int, list[dict[str, Any]]]:
+def _admissions_by_plan(
+    conn: sqlite3.Connection, run_id: int, plan_ids: Optional[list[int]] = None
+) -> dict[int, list[dict[str, Any]]]:
     result: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    where = ["a.run_id = ?"]
+    params: list[Any] = [run_id]
+    if plan_ids is not None:
+        plan_ids = list(dict.fromkeys(plan_ids))
+        if not plan_ids:
+            return result
+        placeholders = ",".join("?" for _ in plan_ids)
+        where.append(f"a.plan_id IN ({placeholders})")
+        params.extend(plan_ids)
     for row in conn.execute(
-        """
+        f"""
         SELECT a.*, c.candidate_no, c.name AS candidate_name
         FROM run_admissions a JOIN candidates c ON c.id = a.candidate_id
-        WHERE a.run_id = ? ORDER BY a.plan_id, a.admission_order
+        WHERE {' AND '.join(where)} ORDER BY a.plan_id, a.admission_order
         """,
-        (run_id,),
+        params,
     ):
         result[row["plan_id"]].append(dict(row))
     return result
@@ -284,7 +295,8 @@ def plan_balances(
         """,
         params + [size, offset],
     ).fetchall()
-    by_plan = _admissions_by_plan(conn, run_id)
+    # 只取当前页涉及的计划，避免为翻页而反复加载该运行的全部录取明细。
+    by_plan = _admissions_by_plan(conn, run_id, [row["plan_id"] for row in rows])
     items = []
     for row in rows:
         d = dict(row)
@@ -335,12 +347,13 @@ def list_events(
     if batch:
         where.append("batch = ?")
         params.append(int(batch))
+    # 页面展示“最近 N 条”，因此先按 id 倒序取最新 N 条，再恢复时间正序。
     rows = conn.execute(
-        f"SELECT * FROM run_events WHERE {' AND '.join(where)} ORDER BY id LIMIT ?",
+        f"SELECT * FROM run_events WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT ?",
         params + [limit],
     ).fetchall()
     result = []
-    for row in rows:
+    for row in reversed(rows):
         d = dict(row)
         d["detail"] = json.loads(d["detail_json"]) if d["detail_json"] else None
         d.pop("detail_json", None)
@@ -413,17 +426,20 @@ def quota_inversion(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
 def compute_stats(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     run = get_run(conn, run_id)
     meta = get_meta(conn)
-    ds = load_dataset(conn, run["year"])
-    ds.params = Params(
-        year=run["year"], g1=run["g1"], delta=run["delta"],
-        city_line=run["city_line"], trace_level=run["trace_level"],
-    )
-    params = run
+    # 统计只需要高/初中、计划和运行结果，不应为本机页面加载完整考生与志愿数据。
+    # 特别是 15 万人规模下，load_dataset() 会构造十余万考生和数十万志愿对象。
     by_plan = _admissions_by_plan(conn, run_id)
 
-    total_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+    # 统计分母必须来自该运行自身的考生集合；否则创建新数据版本并新增考生后，
+    # 历史运行的考生总数会被静默改变。
+    total_candidates = conn.execute(
+        "SELECT COUNT(*) FROM run_candidate_summary WHERE run_id = ?", (run_id,)
+    ).fetchone()[0]
     eligible = conn.execute(
-        "SELECT COUNT(*) FROM candidates WHERE score >= ?", (run["city_line"],)
+        "SELECT COUNT(*) FROM run_candidate_summary s "
+        "JOIN candidates c ON c.id = s.candidate_id "
+        "WHERE s.run_id = ? AND c.score >= ?",
+        (run_id, run["city_line"]),
     ).fetchone()[0]
     admitted = conn.execute(
         "SELECT COUNT(*) FROM run_candidate_summary WHERE run_id = ? AND admitted = 1", (run_id,)
@@ -549,25 +565,36 @@ def compute_stats(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
         high_stats.append(h)
     high_stats.sort(key=lambda x: x["high_school_id"])
 
-    # 初中汇总：名额分配计划余额 + 该校全部录取人数
+    # 初中汇总：名额分配计划余额 + 该校全部录取人数。
+    # 用一次 GROUP BY 取代逐校查询，并用预分组避免逐校扫描全部计划。
+    quota_by_middle: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for p in plan_stats:
+        if p["batch"] == 2 and p["middle_school_id"] is not None:
+            quota_by_middle[p["middle_school_id"]].append(p)
+    admitted_by_middle = {
+        row["middle_school_id"]: row["count"]
+        for row in conn.execute(
+            "SELECT middle_school_id, COUNT(*) AS count FROM run_admissions "
+            "WHERE run_id = ? GROUP BY middle_school_id",
+            (run_id,),
+        )
+    }
     middle_stats = []
-    for m in ds.middle_schools.values():
-        quota_plans = [p for p in plan_stats if p["batch"] == 2 and p["middle_school_id"] == m.id]
-        admitted_from_middle = conn.execute(
-            "SELECT COUNT(*) FROM run_admissions WHERE run_id = ? AND middle_school_id = ?",
-            (run_id, m.id),
-        ).fetchone()[0]
+    for m in conn.execute(
+        "SELECT id, code, name, district FROM middle_schools ORDER BY id"
+    ):
+        quota_plans = quota_by_middle.get(m["id"], [])
         middle_stats.append(
             {
-                "middle_school_id": m.id,
-                "middle_school_code": m.code,
-                "middle_school_name": m.name,
-                "district": m.district,
+                "middle_school_id": m["id"],
+                "middle_school_code": m["code"],
+                "middle_school_name": m["name"],
+                "district": m["district"] or "",
                 "quota_plan_count": len(quota_plans),
                 "quota_effective": sum(p["effective_quota"] for p in quota_plans),
                 "quota_admitted": sum(p["admitted_count"] for p in quota_plans),
                 "quota_remaining": sum(p["remaining"] for p in quota_plans),
-                "admitted_total": admitted_from_middle,
+                "admitted_total": admitted_by_middle.get(m["id"], 0),
             }
         )
 
@@ -715,7 +742,10 @@ def _csv_bytes(header: list[str], rows: list[list[Any]]) -> bytes:
 
 def export_csv(conn: sqlite3.Connection, run_id: int, kind: str) -> tuple[str, bytes]:
     run = get_run(conn, run_id)
-    stats = compute_stats(conn, run_id)
+    # 明细类导出直接查询明细表，不必先聚合出整套统计结果。
+    stats = compute_stats(conn, run_id) if kind in {
+        "plans", "high_schools", "middle_schools", "score_distribution", "reasons",
+    } else None
 
     if kind == "admissions":
         rows = []

@@ -84,6 +84,20 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // 用于内联 onclick 的字符串参数：输出带引号的 JS 字面量。
+  // HTML 属性解析会还原实体，所以不能只依赖 esc()；这里把引号和
+  // 尖括号等转成 JS 的 \uXXXX 转义，避免名称中的特殊字符破坏代码。
+  const jsArg = (value) => "'" + String(value ?? "")
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\u0027")
+    .replace(/"/g, "\\u0022")
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\r/g, "\\r")
+    .replace(/\n/g, "\\n")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029") + "'";
   const fmt = (value) => (value === null || value === undefined || value === "" ? "—" : Number(value).toLocaleString("zh-CN"));
   const pct = (value) => (value === null || value === undefined ? "—" : `${(Number(value) * 100).toFixed(1)}%`);
   const num = (value) => (value === "" || value === null || value === undefined ? null : Number(value));
@@ -125,7 +139,13 @@
           </div>
         </div>
       </div>`;
-    const close = () => { root.innerHTML = ""; };
+    function onKey(e) {
+      if (e.key === "Escape") close();
+    }
+    const close = () => {
+      document.removeEventListener("keydown", onKey);
+      root.innerHTML = "";
+    };
     root.querySelector(".modal-close").onclick = close;
     $("#modal-cancel").onclick = close;
     $("#modal-backdrop").addEventListener("click", (e) => {
@@ -145,9 +165,7 @@
         }
       };
     }
-    document.addEventListener("keydown", function onKey(e) {
-      if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); }
-    });
+    document.addEventListener("keydown", onKey);
     return { close };
   }
 
@@ -496,20 +514,20 @@
         if (d.batch) qs.set("intake_batch", d.batch);
         const res = await api(`/api/high-schools?${qs}`);
         box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>编号</th><th>名称</th><th>类型</th><th>统招批次</th><th>自主招生</th><th class="right">总计划</th><th></th></tr></thead><tbody>
-          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.category)}</td><td>第${r.intake_batch}批</td><td>${r.has_autonomous ? badge("是", "badge-ok") : badge("否")}</td><td class="right">${fmt(r.total_plan)}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openHighForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('high-schools', ${r.id}, '${esc(r.name)}')">删除</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty"><strong>暂无高中</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
+          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.category)}</td><td>第${r.intake_batch}批</td><td>${r.has_autonomous ? badge("是", "badge-ok") : badge("否")}</td><td class="right">${fmt(r.total_plan)}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openHighForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('high-schools', ${r.id}, ${jsArg(r.name)})">删除</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty"><strong>暂无高中</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
         </tbody></table></div>${pagination(res, "dataPage")}`;
       } else if (d.tab === "middle-schools") {
         const qs = new URLSearchParams({ page: d.page, size: d.size, q: d.q });
         const res = await api(`/api/middle-schools?${qs}`);
         box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>编号</th><th>名称</th><th>区</th><th></th></tr></thead><tbody>
-          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.district || "—")}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openMiddleForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('middle-schools', ${r.id}, '${esc(r.name)}')">删除</button></td></tr>`).join("") : `<tr><td colspan="4"><div class="empty"><strong>暂无初中</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
+          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.code)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.district || "—")}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openMiddleForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('middle-schools', ${r.id}, ${jsArg(r.name)})">删除</button></td></tr>`).join("") : `<tr><td colspan="4"><div class="empty"><strong>暂无初中</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
         </tbody></table></div>${pagination(res, "dataPage")}`;
       } else if (d.tab === "candidates") {
         const sort = d.batch || "id";
         const qs = new URLSearchParams({ page: d.page, size: d.size, q: d.q, sort });
         const res = await api(`/api/candidates?${qs}`);
         box.innerHTML = `<div class="table-wrap"><table><thead><tr><th>编号</th><th>姓名</th><th>所属初中</th><th class="right">总分</th><th class="right">同分序号</th><th></th></tr></thead><tbody>
-          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.candidate_no)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.middle_school_name)}</td><td class="right"><strong>${r.score}</strong></td><td class="right">${r.tie_seq}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openVolunteers(${r.id}, '${esc(r.candidate_no)}', '${esc(r.name)}')">志愿</button><button class="btn btn-xs" onclick="App.openCandidateForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('candidates', ${r.id}, '${esc(r.name)}')">删除</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty"><strong>暂无考生</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
+          ${res.items.length ? res.items.map((r) => `<tr><td class="mono">${esc(r.candidate_no)}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.middle_school_name)}</td><td class="right"><strong>${r.score}</strong></td><td class="right">${r.tie_seq}</td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openVolunteers(${r.id}, ${jsArg(r.candidate_no)}, ${jsArg(r.name)})">志愿</button><button class="btn btn-xs" onclick="App.openCandidateForm(${r.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteEntity('candidates', ${r.id}, ${jsArg(r.name)})">删除</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty"><strong>暂无考生</strong>可以新增、导入或生成演示数据。</div></td></tr>`}
         </tbody></table></div>${pagination(res, "dataPage")}`;
       } else if (d.tab === "plans") {
         const qs = new URLSearchParams({ page: d.page, size: d.size, q: d.q });
@@ -752,7 +770,6 @@
         await api(id ? `/api/volunteers/${id}` : "/api/volunteers", { method: id ? "PUT" : "POST", body: JSON.stringify(payload) });
         await refreshMeta();
         await loadDataTable();
-        if (state.data.tab === "volunteers") await loadDataTable();
         toast("志愿已保存", "ok");
       },
     });
@@ -784,10 +801,10 @@
       hideOk: true,
       body: `<div class="row-between" style="margin-bottom:12px">
         <div class="muted small">该考生共 ${res.total} 条志愿。批次与志愿序号由系统校验。</div>
-        <button class="btn btn-primary btn-sm" onclick="App.openVolunteerForm(null, ${candidateId}, '${esc(candidateNo)}', '${esc(candidateName)}')">新增志愿</button>
+        <button class="btn btn-primary btn-sm" onclick="App.openVolunteerForm(null, ${candidateId}, ${jsArg(candidateNo)}, ${jsArg(candidateName)})">新增志愿</button>
       </div>
       <div class="table-wrap"><table><thead><tr><th>批次</th><th class="right">志愿序号</th><th>高中</th><th></th></tr></thead><tbody>
-        ${res.items.length ? res.items.map((v) => `<tr><td>第${v.batch}批</td><td class="right">第 ${v.seq} 志愿</td><td><strong>${esc(v.high_school_name)}</strong> <span class="small muted">${esc(v.high_school_code)}</span></td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openVolunteerForm(${v.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteVolunteerFromModal(${v.id}, ${candidateId}, '${esc(candidateNo)}', '${esc(candidateName)}')">删除</button></td></tr>`).join("") : `<tr><td colspan="4"><div class="empty">尚未填报志愿</div></td></tr>`}
+        ${res.items.length ? res.items.map((v) => `<tr><td>第${v.batch}批</td><td class="right">第 ${v.seq} 志愿</td><td><strong>${esc(v.high_school_name)}</strong> <span class="small muted">${esc(v.high_school_code)}</span></td><td class="right table-actions"><button class="btn btn-xs" onclick="App.openVolunteerForm(${v.id})">编辑</button><button class="btn btn-xs btn-danger" onclick="App.deleteVolunteerFromModal(${v.id}, ${candidateId}, ${jsArg(candidateNo)}, ${jsArg(candidateName)})">删除</button></td></tr>`).join("") : `<tr><td colspan="4"><div class="empty">尚未填报志愿</div></td></tr>`}
       </tbody></table></div>`,
     });
   };
@@ -1137,7 +1154,9 @@
     const runs = await api("/api/runs?limit=100");
     state.runs = runs;
     const completed = runs.filter((r) => r.current_batch > 0);
-    if (!state.resultsRunId && completed.length) state.resultsRunId = completed[0].id;
+    if (!completed.some((r) => r.id === Number(state.resultsRunId))) {
+      state.resultsRunId = completed.length ? completed[0].id : null;
+    }
     if (parts[1] && ["candidate", "plan", "admissions"].includes(parts[1])) state.resultsTab = parts[1];
     const run = runs.find((r) => r.id === Number(state.resultsRunId));
     if (!run) {
@@ -1280,7 +1299,7 @@
     if (!box) return;
     const highId = $("#result-high") ? $("#result-high").value : "";
     box.innerHTML = `<div class="loading">加载计划…</div>`;
-    let plansUrl = `/api/runs/${state.resultsRunId}/plans?page=1&size=100`;
+    let plansUrl = `/api/runs/${state.resultsRunId}/plans?page=1&size=500`;
     if (highId) plansUrl += `&high_school_id=${highId}`;
     const res = await api(plansUrl);
     box.innerHTML = res.items.length ? `<div class="table-wrap"><table><thead><tr><th>批次</th><th>高中 / 初中</th><th class="right">有效</th><th class="right">录取</th><th class="right">余额</th><th class="right">最低分</th><th>末位考生</th><th></th></tr></thead><tbody>
@@ -1449,7 +1468,7 @@
         <div><h1 class="page-title">高分滑档案例与志愿调整对照</h1><div class="page-sub">保持成绩、招生计划和其他考生志愿不变，仅调整高分考生的志愿，重新完整投档并对比结果。</div></div>
       </div>
       <div class="grid grid-2">
-        ${cases.map((c) => `<div class="card"><div class="card-head"><div><div class="card-title">${esc(c.title)}</div><div class="card-sub">重点考生 ${esc(c.focus_candidate_no)}</div></div><button class="btn btn-primary btn-sm" onclick="App.runCase('${esc(c.key)}')">运行对照</button></div><div class="card-body"><p class="muted" style="margin:0">${esc(c.description)}</p></div></div>`).join("")}
+        ${cases.map((c) => `<div class="card"><div class="card-head"><div><div class="card-title">${esc(c.title)}</div><div class="card-sub">重点考生 ${esc(c.focus_candidate_no)}</div></div><button class="btn btn-primary btn-sm" onclick="App.runCase(${jsArg(c.key)})">运行对照</button></div><div class="card-body"><p class="muted" style="margin:0">${esc(c.description)}</p></div></div>`).join("")}
       </div>
       <div id="case-results" style="margin-top:16px">${state.caseResults ? "" : `<div class="card"><div class="card-body"><div class="empty"><strong>尚未运行对照</strong>点击任一案例的“运行对照”，系统会分别执行基线与调整后的完整四批投档。</div></div></div>`}</div>
     `);

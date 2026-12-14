@@ -178,6 +178,7 @@ CREATE TABLE IF NOT EXISTS run_candidate_summary (
 );
 
 CREATE INDEX IF NOT EXISTS ix_ccs_run_admitted ON run_candidate_summary (run_id, admitted);
+CREATE INDEX IF NOT EXISTS ix_ccs_run_batch ON run_candidate_summary (run_id, admitted_batch, admitted);
 
 CREATE TABLE IF NOT EXISTS run_transfers (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,

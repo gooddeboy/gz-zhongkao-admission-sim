@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -72,6 +73,7 @@ def test_stepwise_run_progress_verify_stats_and_exports(small_client):
     snapshot = small_client.get(f"/api/runs/{run_id}/snapshot")
     assert snapshot.status_code == 200
     assert snapshot.content.startswith(b"\x1f\x8b")
+    assert run["snapshot_sha256"] == hashlib.sha256(snapshot.content).hexdigest()
 
 
 def test_run_repeatable_and_independent(small_client, completed_run):
@@ -170,6 +172,15 @@ def test_same_batch_cannot_be_executed_twice(small_client):
             execute_batch(conn, run["id"], 1)
     finally:
         conn.close()
+
+
+def test_frontend_static_assets_served(client):
+    index = client.get("/")
+    assert index.status_code == 200
+    assert "简化广州中考公办高中录取模拟系统" in index.text
+    script = client.get("/static/app.js")
+    assert script.status_code == 200
+    assert "jsArg" in script.text
 
 
 def test_import_valid_high_school(client):

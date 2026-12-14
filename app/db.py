@@ -24,7 +24,7 @@ from .engine import (
     Volunteer,
     verify_run,
 )
-from .snapshots import compute_input_hash, write_dataset_snapshot
+from .snapshots import write_dataset_snapshot_with_input_hash
 from .validation import DatasetValidationError, ValidationIssue, validate_dataset
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -399,8 +399,7 @@ def create_run(
 
     run_code = new_run_code()
     path = os.path.join(str(snapshot_dir), f"{run_code}.json.gz")
-    sha, size = write_dataset_snapshot(ds, path)
-    input_sha = compute_input_hash(ds)
+    sha, size, input_sha = write_dataset_snapshot_with_input_hash(ds, path)
 
     if meta["input_hash"] and meta["input_hash"] != input_sha:
         try:
@@ -603,6 +602,15 @@ def _persist_batch(
         )
 
 
+def _ensure_run_data_version(conn: sqlite3.Connection, run: dict[str, Any]) -> None:
+    """确认当前输入仍与运行创建时锁定的版本一致。"""
+    meta = get_meta(conn)
+    if meta["version"] != run["dataset_version"] or (
+        meta["input_hash"] and meta["input_hash"] != run["input_hash"]
+    ):
+        raise DataConflictError("数据版本已变化，不能继续执行该运行。请基于新版本创建新的运行。")
+
+
 def execute_batch(conn: sqlite3.Connection, run_id: int, batch: Optional[int] = None) -> dict[str, Any]:
     run = get_run(conn, run_id)
     if run["status"] in ("completed", "failed"):
@@ -613,11 +621,7 @@ def execute_batch(conn: sqlite3.Connection, run_id: int, batch: Optional[int] = 
     if batch != expected:
         raise RunStateError(f"下一批应为第 {expected} 批，不能直接执行第 {batch} 批")
 
-    meta = get_meta(conn)
-    if meta["version"] != run["dataset_version"] or (
-        meta["input_hash"] and meta["input_hash"] != run["input_hash"]
-    ):
-        raise DataConflictError("数据版本已变化，不能继续执行该运行。请基于新版本创建新的运行。")
+    _ensure_run_data_version(conn, run)
 
     ds = load_dataset(conn, run["year"])
     ds.params = Params(
@@ -656,11 +660,47 @@ def execute_batch(conn: sqlite3.Connection, run_id: int, batch: Optional[int] = 
 
 
 def execute_all(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
-    while True:
-        run = get_run(conn, run_id)
-        if run["current_batch"] >= 4 or run["status"] in ("completed", "failed"):
-            return run
-        execute_batch(conn, run_id, run["current_batch"] + 1)
+    """连续执行剩余批次。
+
+    与逐批调用 ``execute_batch`` 不同，这里只加载一次输入数据并在内存中
+    复用引擎状态，避免 15 万人规模下每批都重新读取全部考生与志愿。
+    每个批次仍单独校验、落库并推进运行状态，失败时行为与逐批执行一致。
+    """
+    run = get_run(conn, run_id)
+    if run["current_batch"] >= 4 or run["status"] in ("completed", "failed"):
+        return run
+
+    _ensure_run_data_version(conn, run)
+    ds = load_dataset(conn, run["year"])
+    ds.params = Params(
+        year=run["year"], g1=run["g1"], delta=run["delta"],
+        city_line=run["city_line"], trace_level=run["trace_level"],
+    )
+    states, admitted, plan_orders = load_run_state(conn, run_id)
+    engine = AdmissionEngine(ds, admitted, states, plan_orders)
+
+    while run["current_batch"] < 4:
+        # 每个批次开始前都重新核对版本，保持与原逐批执行一致的安全边界。
+        _ensure_run_data_version(conn, run)
+        try:
+            batch = run["current_batch"] + 1
+            result = engine.run_batch(batch)
+            errors = verify_run(ds, engine.states, engine.admitted.values())
+            if errors:
+                raise RunStateError("运行一致性校验失败：" + "；".join(errors[:10]))
+            _persist_batch(conn, run_id, ds, result, run["trace_level"])
+            run = get_run(conn, run_id)
+        except Exception as exc:
+            try:
+                with conn:
+                    conn.execute(
+                        "UPDATE sim_runs SET status = 'failed', error_message = ? WHERE id = ?",
+                        (str(exc), run_id),
+                    )
+            except Exception:
+                pass
+            raise
+    return run
 
 
 def verify_run_db(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
@@ -680,24 +720,39 @@ def run_progress(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     batches = [dict(r) for r in conn.execute(
         "SELECT * FROM run_batch_summary WHERE run_id = ? ORDER BY batch", (run_id,)
     )]
-    plan_batches = []
-    for batch in (1, 2, 3, 4):
-        row = conn.execute(
+    batch_rows = {
+        int(r["batch"]): dict(r)
+        for r in conn.execute(
             """
-            SELECT COUNT(*) AS plan_count,
+            SELECT p.batch,
+                   COUNT(*) AS plan_count,
                    COALESCE(SUM(s.initial_quota), 0) AS initial_total,
                    COALESCE(SUM(s.transferred_in), 0) AS in_total,
                    COALESCE(SUM(s.transferred_out), 0) AS out_total,
                    COALESCE(SUM(s.admitted_count), 0) AS admitted_total,
                    COALESCE(SUM(s.initial_quota + s.transferred_in - s.transferred_out - s.admitted_count), 0) AS remaining_total,
-                   SUM(CASE WHEN s.initial_quota + s.transferred_in - s.transferred_out - s.admitted_count > 0 THEN 1 ELSE 0 END) AS underfilled_plans
+                   COALESCE(SUM(CASE WHEN s.initial_quota + s.transferred_in - s.transferred_out - s.admitted_count > 0 THEN 1 ELSE 0 END), 0) AS underfilled_plans
             FROM run_plan_state s
             JOIN admission_plans p ON p.id = s.plan_id
-            WHERE s.run_id = ? AND p.batch = ?
+            WHERE s.run_id = ?
+            GROUP BY p.batch
             """,
-            (run_id, batch),
-        ).fetchone()
-        plan_batches.append({"batch": batch, **dict(row)})
+            (run_id,),
+        )
+    }
+    plan_batches = []
+    for batch in (1, 2, 3, 4):
+        row = batch_rows.get(batch, {})
+        plan_batches.append({
+            "batch": batch,
+            "plan_count": row.get("plan_count", 0),
+            "initial_total": row.get("initial_total", 0),
+            "in_total": row.get("in_total", 0),
+            "out_total": row.get("out_total", 0),
+            "admitted_total": row.get("admitted_total", 0),
+            "remaining_total": row.get("remaining_total", 0),
+            "underfilled_plans": row.get("underfilled_plans", 0),
+        })
 
     transfers = [dict(r) for r in conn.execute(
         "SELECT t.*, h.name AS high_school_name, m.name AS middle_school_name, "
