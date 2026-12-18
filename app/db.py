@@ -24,7 +24,12 @@ from .engine import (
     Volunteer,
     verify_run,
 )
-from .snapshots import write_dataset_snapshot_with_input_hash
+from .snapshots import (
+    SnapshotIntegrityError,
+    compute_input_hash,
+    read_dataset_snapshot,
+    write_dataset_snapshot_with_input_hash,
+)
 from .validation import DatasetValidationError, ValidationIssue, validate_dataset
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -230,6 +235,178 @@ def load_dataset(conn: sqlite3.Connection, year: Optional[int] = None) -> Datase
             )
         )
     return ds.build_indexes()
+
+
+def load_run_dataset(conn: sqlite3.Connection, run_id: int) -> Dataset:
+    """从运行快照恢复该次运行的不可变输入数据集。"""
+    run = get_run(conn, run_id)
+    path = run.get("snapshot_path")
+    if not path:
+        raise SnapshotIntegrityError(f"运行 {run['run_code']} 没有输入快照")
+    ds = read_dataset_snapshot(path, run.get("snapshot_sha256"))
+    if compute_input_hash(ds) != run.get("input_hash"):
+        raise SnapshotIntegrityError(f"运行 {run['run_code']} 的输入哈希不一致")
+    ds.params = Params(
+        year=run["year"],
+        g1=run["g1"],
+        delta=run["delta"],
+        city_line=run["city_line"],
+        trace_level=run["trace_level"],
+    )
+    return ds
+
+
+def materialize_run_snapshot(conn: sqlite3.Connection, run_id: int) -> None:
+    """把某次运行的输入快照装入 TEMP 表，供历史查询使用。
+
+    SQLite 中未指定 schema 的表名会优先解析到 TEMP。因此，统计和结果
+    查询里现有的 ``JOIN candidates`` 等 SQL 会自动读取该次运行的快照，
+    而不会读取可能已被后续数据版本修改的当前输入表。
+    """
+    conn.execute(
+        "CREATE TEMP TABLE IF NOT EXISTS _run_snapshot_marker "
+        "(run_id INTEGER PRIMARY KEY)"
+    )
+    marker = conn.execute(
+        "SELECT run_id FROM _run_snapshot_marker LIMIT 1"
+    ).fetchone()
+    if marker is not None and marker["run_id"] == run_id:
+        return
+
+    ds = load_run_dataset(conn, run_id)
+    run = get_run(conn, run_id)
+    for table in (
+        "high_schools",
+        "middle_schools",
+        "candidates",
+        "admission_plans",
+        "volunteers",
+        "autonomous_qualifications",
+    ):
+        conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+
+    conn.execute(
+        "CREATE TEMP TABLE high_schools ("
+        "id INTEGER PRIMARY KEY, code TEXT, name TEXT, category TEXT, "
+        "intake_batch INTEGER, has_autonomous INTEGER, total_plan INTEGER, campus TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO high_schools VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                h.id, h.code, h.name, h.category, h.intake_batch,
+                int(h.has_autonomous), h.total_plan, h.campus,
+            )
+            for h in ds.high_schools.values()
+        ],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE middle_schools ("
+        "id INTEGER PRIMARY KEY, code TEXT, name TEXT, district TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO middle_schools VALUES (?, ?, ?, ?)",
+        [
+            (m.id, m.code, m.name, m.district)
+            for m in ds.middle_schools.values()
+        ],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE candidates ("
+        "id INTEGER PRIMARY KEY, candidate_no TEXT, name TEXT, "
+        "middle_school_id INTEGER, score INTEGER, tie_seq INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO candidates VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                c.id, c.candidate_no, c.name, c.middle_school_id,
+                c.score, c.tie_seq,
+            )
+            for c in ds.candidates.values()
+        ],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE admission_plans ("
+        "id INTEGER PRIMARY KEY, year INTEGER, high_school_id INTEGER, "
+        "batch INTEGER, category TEXT, initial_quota INTEGER, "
+        "control_line INTEGER, middle_school_id INTEGER, note TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO admission_plans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                p.id, run["year"], p.high_school_id, p.batch, p.category,
+                p.initial_quota, p.control_line, p.middle_school_id, p.note,
+            )
+            for p in ds.plans.values()
+        ],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE volunteers ("
+        "id INTEGER PRIMARY KEY, year INTEGER, candidate_id INTEGER, batch INTEGER, "
+        "seq INTEGER, high_school_id INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO volunteers VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (index, run["year"], v.candidate_id, v.batch, v.seq, v.high_school_id)
+            for index, v in enumerate(ds.volunteers, start=1)
+        ],
+    )
+    conn.execute(
+        "CREATE TEMP TABLE autonomous_qualifications ("
+        "id INTEGER PRIMARY KEY, year INTEGER, candidate_id INTEGER, "
+        "high_school_id INTEGER, status TEXT, rank INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO autonomous_qualifications VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            (
+                index, run["year"], q.candidate_id, q.high_school_id,
+                q.status, q.rank,
+            )
+            for index, q in enumerate(ds.qualifications, start=1)
+        ],
+    )
+    conn.execute("DELETE FROM _run_snapshot_marker")
+    conn.execute("INSERT INTO _run_snapshot_marker (run_id) VALUES (?)", (run_id,))
+
+
+def use_run_snapshot(conn: sqlite3.Connection, run_id: int) -> None:
+    """确保历史查询使用该运行的输入视图。
+
+    当前输入仍与该运行完全一致时直接使用当前表，保留大数据量下的
+    原生查询性能；一旦创建了新版本，则把该运行快照装入 TEMP 表，
+    用同一套 SQL 隔离后续修改。
+    """
+    run = get_run(conn, run_id)
+    meta = get_meta(conn)
+    current_matches = (
+        meta["version"] == run["dataset_version"]
+        and (not meta["input_hash"] or meta["input_hash"] == run["input_hash"])
+    )
+    if current_matches:
+        conn.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS _run_snapshot_marker "
+            "(run_id INTEGER PRIMARY KEY)"
+        )
+        marker = conn.execute(
+            "SELECT run_id FROM _run_snapshot_marker LIMIT 1"
+        ).fetchone()
+        if marker is not None:
+            for table in (
+                "high_schools",
+                "middle_schools",
+                "candidates",
+                "admission_plans",
+                "volunteers",
+                "autonomous_qualifications",
+            ):
+                conn.execute(f"DROP TABLE IF EXISTS temp.{table}")
+            conn.execute("DELETE FROM _run_snapshot_marker")
+        return
+    materialize_run_snapshot(conn, run_id)
 
 
 def _chunked(rows: list[tuple], size: int = 50000) -> Iterable[list[tuple]]:
@@ -623,11 +800,7 @@ def execute_batch(conn: sqlite3.Connection, run_id: int, batch: Optional[int] = 
 
     _ensure_run_data_version(conn, run)
 
-    ds = load_dataset(conn, run["year"])
-    ds.params = Params(
-        year=run["year"], g1=run["g1"], delta=run["delta"],
-        city_line=run["city_line"], trace_level=run["trace_level"],
-    )
+    ds = load_run_dataset(conn, run_id)
     states, admitted, plan_orders = load_run_state(conn, run_id)
     engine = AdmissionEngine(ds, admitted, states, plan_orders)
     try:
@@ -671,11 +844,7 @@ def execute_all(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
         return run
 
     _ensure_run_data_version(conn, run)
-    ds = load_dataset(conn, run["year"])
-    ds.params = Params(
-        year=run["year"], g1=run["g1"], delta=run["delta"],
-        city_line=run["city_line"], trace_level=run["trace_level"],
-    )
+    ds = load_run_dataset(conn, run_id)
     states, admitted, plan_orders = load_run_state(conn, run_id)
     engine = AdmissionEngine(ds, admitted, states, plan_orders)
 
@@ -705,11 +874,7 @@ def execute_all(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
 
 def verify_run_db(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     run = get_run(conn, run_id)
-    ds = load_dataset(conn, run["year"])
-    ds.params = Params(
-        year=run["year"], g1=run["g1"], delta=run["delta"],
-        city_line=run["city_line"], trace_level=run["trace_level"],
-    )
+    ds = load_run_dataset(conn, run_id)
     states, admitted, _ = load_run_state(conn, run_id)
     errors = verify_run(ds, states, admitted.values())
     return {"ok": not errors, "errors": errors, "run_id": run_id}

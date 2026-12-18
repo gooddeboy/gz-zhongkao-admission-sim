@@ -17,6 +17,10 @@ from typing import Any
 from .engine import Dataset
 
 
+class SnapshotIntegrityError(ValueError):
+    """运行快照缺失、损坏或哈希不一致。"""
+
+
 class _HashWriter:
     """在写入底层文件的同时计算压缩后文件的 SHA-256。"""
 
@@ -178,3 +182,23 @@ def read_snapshot_meta(path: str) -> dict[str, Any]:
             )
         },
     }
+
+
+def read_dataset_snapshot(
+    path: str, expected_sha256: str | None = None
+) -> Dataset:
+    """读取运行快照，并校验压缩文件的 SHA-256。"""
+    try:
+        with open(path, "rb") as f:
+            payload = f.read()
+    except OSError as exc:
+        raise SnapshotIntegrityError(f"运行快照文件无法读取：{path}") from exc
+
+    actual_sha256 = hashlib.sha256(payload).hexdigest()
+    if expected_sha256 and actual_sha256 != expected_sha256:
+        raise SnapshotIntegrityError(f"运行快照完整性校验失败：{path}")
+    try:
+        data = json.loads(gzip.decompress(payload).decode("utf-8"))
+        return Dataset.from_dict(data)
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError) as exc:
+        raise SnapshotIntegrityError(f"运行快照内容损坏：{path}") from exc

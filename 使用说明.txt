@@ -65,4 +65,4 @@ README.md   项目说明（Markdown）
 
     python -m pytest -q
 
-正常结果应为：71 passed。
+正常结果应为：74 passed。

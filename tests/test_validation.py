@@ -80,3 +80,17 @@ def test_raise_on_error(ds):
     ds.candidates[1].score = 999
     with pytest.raises(DatasetValidationError):
         validate_dataset(ds, raise_on_error=True)
+
+
+def test_quota_plan_requires_batch3_transfer_target(ds):
+    batch3_plan_id = next(
+        plan.id for plan in ds.plans.values()
+        if plan.high_school_id == 1 and plan.batch == 3
+    )
+    del ds.plans[batch3_plan_id]
+    issues = validate_dataset(ds)
+    assert "PLAN_TRANSFER_TARGET" in codes(issues)
+    assert any(
+        issue.code == "PLAN_TRANSFER_TARGET" and issue.level == "error"
+        for issue in issues
+    )

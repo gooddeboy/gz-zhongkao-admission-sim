@@ -182,6 +182,20 @@ def validate_dataset(ds: Dataset, raise_on_error: bool = False) -> list[Validati
                 "high_school", h.id,
             )
 
+    # 第一批、第二批剩余名额必须能转入本校第三批统招计划。
+    for h in ds.high_schools.values():
+        high_plans = plans_by_high.get(h.id, [])
+        if not any(p.batch in (1, 2) for p in high_plans):
+            continue
+        if not any(p.batch == 3 for p in high_plans):
+            add(
+                "error",
+                "PLAN_TRANSFER_TARGET",
+                f"高中 {h.code} 设置了第一批或第二批计划，但缺少第三批统招接收计划，剩余名额无法结转",
+                "high_school",
+                h.id,
+            )
+
     # ---- 自主招生资格 ------------------------------------------------
     qual_keys: set[tuple[int, int]] = set()
     qual_ranks: dict[tuple[int, int], int] = {}

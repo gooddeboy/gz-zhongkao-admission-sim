@@ -35,6 +35,7 @@ from .db import (
     load_dataset,
     replace_dataset,
     run_progress,
+    use_run_snapshot,
     unlock_dataset,
     verify_run_db,
 )
@@ -492,6 +493,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/execute-next")
     def run_execute_next(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        # 执行运行始终只读取创建时保存的输入快照。
         return execute_batch(conn, run_id)
 
     @app.post("/api/runs/{run_id}/execute-all")
@@ -500,6 +502,7 @@ def create_app(
 
     @app.get("/api/runs/{run_id}/progress")
     def progress(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         return run_progress(conn, run_id)
 
     @app.get("/api/runs/{run_id}/verify")
@@ -511,14 +514,17 @@ def create_app(
         run_id: int, page: int = 1, size: int = 20, q: str = "", status: str = "",
         batch: Optional[int] = None, conn: sqlite3.Connection = Depends(get_db),
     ):
+        use_run_snapshot(conn, run_id)
         return list_run_candidates(conn, run_id, page, size, q, status, batch)
 
     @app.get("/api/runs/{run_id}/candidate/{candidate_id}")
     def run_candidate(run_id: int, candidate_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         return candidate_result(conn, run_id, candidate_id)
 
     @app.get("/api/runs/{run_id}/candidate-lookup")
     def run_candidate_lookup(run_id: int, no: str, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         row = conn.execute("SELECT id FROM candidates WHERE candidate_no = ?", (no,)).fetchone()
         if row is None:
             raise NotFoundError(f"考生编号不存在：{no}")
@@ -530,6 +536,7 @@ def create_app(
         high_school_id: Optional[int] = None, middle_school_id: Optional[int] = None,
         plan_id: Optional[int] = None, q: str = "", conn: sqlite3.Connection = Depends(get_db),
     ):
+        use_run_snapshot(conn, run_id)
         return list_admissions(
             conn, run_id, page, size, batch, high_school_id, middle_school_id, plan_id, q
         )
@@ -540,10 +547,12 @@ def create_app(
         middle_school_id: Optional[int] = None, page: int = 1, size: int = 100,
         conn: sqlite3.Connection = Depends(get_db),
     ):
+        use_run_snapshot(conn, run_id)
         return plan_balances(conn, run_id, batch, high_school_id, middle_school_id, page, size)
 
     @app.get("/api/runs/{run_id}/transfers")
     def run_transfers(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         return list_transfers(conn, run_id)
 
     @app.get("/api/runs/{run_id}/events")
@@ -551,18 +560,22 @@ def create_app(
         run_id: int, limit: int = 200, event_type: str = "", batch: Optional[int] = None,
         conn: sqlite3.Connection = Depends(get_db),
     ):
+        use_run_snapshot(conn, run_id)
         return list_events(conn, run_id, limit, event_type, batch)
 
     @app.get("/api/runs/{run_id}/stats")
     def run_stats(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         return compute_stats(conn, run_id)
 
     @app.get("/api/runs/{run_id}/quota-inversion")
     def run_quota_inversion(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         return quota_inversion(conn, run_id)
 
     @app.get("/api/runs/{run_id}/export/{kind}")
     def run_export(run_id: int, kind: str, conn: sqlite3.Connection = Depends(get_db)):
+        use_run_snapshot(conn, run_id)
         filename, data = export_csv(conn, run_id, kind)
         return Response(
             content=data,

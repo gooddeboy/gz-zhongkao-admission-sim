@@ -810,7 +810,9 @@ class AdmissionEngine:
                     "transfer_error", batch=1,
                     message=f"高中 {plan.high_school_id} 第一批剩余 {amount} 人，但未找到第三批统招计划",
                 )
-                continue
+                raise RuntimeError(
+                    f"高中 {plan.high_school_id} 第一批剩余 {amount} 人，但未找到第三批统招计划"
+                )
             state.transferred_out += amount
             self.states[target.id].transferred_in += amount
             rec = TransferRecord(
@@ -848,7 +850,9 @@ class AdmissionEngine:
                     "transfer_error", batch=2,
                     message=f"高中 {high_id} 第二批剩余 {total} 人，但未找到第三批统招计划",
                 )
-                continue
+                raise RuntimeError(
+                    f"高中 {high_id} 第二批剩余 {total} 人，但未找到第三批统招计划"
+                )
             for plan in high_plans:
                 amount = self.states[plan.id].remaining
                 if amount <= 0:
