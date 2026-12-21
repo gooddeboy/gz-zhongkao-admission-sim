@@ -37,7 +37,7 @@ def main() -> None:
     parser.add_argument("--middle", type=int, default=100)
     parser.add_argument("--high", type=int, default=30)
     parser.add_argument("--candidates", type=int, default=3000)
-    parser.add_argument("--g1", type=int, default=712)
+    parser.add_argument("--g1", type=int, help="自定义规模可指定固定分数，默认按前 10% 自动计算")
     parser.add_argument("--delta", type=int, default=40)
     parser.add_argument("--city-line", type=int, default=492)
     parser.add_argument("--auto-g1", action="store_true", help="按全体考生前 10% 计算 G₁")

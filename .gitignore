@@ -6,6 +6,7 @@ venv/
 env/
 data/admission.db
 data/admission.db-*
+data/defense/
 data/snapshots/*.json.gz
 docs/_preview/
 *.log

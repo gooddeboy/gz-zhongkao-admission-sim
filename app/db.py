@@ -880,6 +880,41 @@ def verify_run_db(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     return {"ok": not errors, "errors": errors, "run_id": run_id}
 
 
+def compare_previous_run(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
+    """对照同一输入和规则下的上次完整结果，忽略运行编号、时间与追踪级别。"""
+    current = get_run(conn, run_id)
+    if current["status"] != "completed":
+        raise RunStateError("需完成四批投档后再对照")
+    previous = conn.execute(
+        """SELECT id, run_code FROM sim_runs
+           WHERE id < :id AND status = 'completed' AND input_hash = :input_hash
+           AND year = :year AND g1 = :g1 AND delta = :delta AND city_line = :city_line
+           ORDER BY id DESC LIMIT 1""",
+        current,
+    ).fetchone()
+    if previous is None:
+        return {"previous": None, "matches": None}
+
+    fields = {
+        "run_candidate_summary": "candidate_id, admitted, admitted_batch, admitted_plan_id, "
+                                 "admitted_high_school_id, admitted_volunteer_seq, final_reason_code, final_reason_text",
+        "run_admissions": "candidate_id, plan_id, high_school_id, middle_school_id, batch, "
+                          "volunteer_seq, score, tie_seq, band, admission_order",
+        "run_plan_state": "plan_id, initial_quota, transferred_in, transferred_out, admitted_count",
+        "run_transfers": "from_batch, from_plan_id, high_school_id, middle_school_id, amount, to_plan_id, group_key",
+    }
+    checks = {}
+    for table, columns in fields.items():
+        difference = conn.execute(
+            f"""SELECT 1 FROM {table} WHERE run_id IN (?, ?)
+                GROUP BY {columns}
+                HAVING SUM(CASE WHEN run_id = ? THEN 1 ELSE -1 END) <> 0 LIMIT 1""",
+            (run_id, previous["id"], run_id),
+        ).fetchone()
+        checks[table] = difference is None
+    return {"previous": dict(previous), "matches": all(checks.values()), "checks": checks}
+
+
 def run_progress(conn: sqlite3.Connection, run_id: int) -> dict[str, Any]:
     run = get_run(conn, run_id)
     batches = [dict(r) for r in conn.execute(

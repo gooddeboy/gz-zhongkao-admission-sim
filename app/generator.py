@@ -116,7 +116,7 @@ def generate_dataset(
     high_count: int = 150,
     candidate_count: int = 20000,
     year: int = 2026,
-    g1: int = 712,
+    g1: Optional[int] = None,
     delta: int = 40,
     city_line: int = 492,
     auto_g1: bool = False,
@@ -143,10 +143,8 @@ def generate_dataset(
     high_schools: dict[int, HighSchool] = {}
     high_prestige: dict[int, float] = {}
     batch3_count = max(1, int(high_count * 2 / 3))
-    batch4_count = high_count - batch3_count
-    # 学位总量与考生数挂钩：按“每个考生约 0.6 个学位”投放，
-    # 保证是竞争性市场，录取线才有意义（现实广州约 0.5）。
-    avg_plan = max(16, int(round(candidate_count / max(1, high_count) * 0.60)))
+    seat_target = max(high_count, (candidate_count + 1) // 2)
+    avg_plan = max(16, round(seat_target / high_count))
     for i in range(1, high_count + 1):
         is_batch3 = i <= batch3_count
         district = DISTRICTS[(i - 1) % len(DISTRICTS)]
@@ -171,6 +169,10 @@ def generate_dataset(
         )
         high_prestige[i] = prestige
 
+    quotas = _distribute(seat_target, [school.total_plan for school in high_schools.values()], rng)
+    for school, quota in zip(high_schools.values(), quotas):
+        school.total_plan = quota
+
     # ---- 考生 ---------------------------------------------------------
     middle_ids = list(middle_schools.keys())
     middle_weights = [middle_quality[i] ** 2 for i in middle_ids]
@@ -194,11 +196,13 @@ def generate_dataset(
             middle_school_id=mid, score=score, tie_seq=score_counts[score],
         )
 
-    if auto_g1:
-        sorted_scores = sorted((c.score for c in candidates.values()), reverse=True)
-        idx = max(0, math.ceil(len(sorted_scores) * 0.10) - 1)
-        g1 = sorted_scores[idx]
-        g1 = max(g1, city_line)
+    if auto_g1 or g1 is None:
+        rank = (candidate_count + 9) // 10
+        for score in sorted(score_counts, reverse=True):
+            rank -= score_counts[score]
+            if rank <= 0:
+                g1 = max(score, city_line)
+                break
 
     params = Params(year=year, g1=g1, delta=delta, city_line=city_line, trace_level="summary")
     max_band = max_gradient_band(g1, delta, city_line)
@@ -217,7 +221,7 @@ def generate_dataset(
             plan_id += 1
             continue
 
-        auto_quota = max(1, round(h.total_plan * 0.10)) if h.has_autonomous else 0
+        auto_quota = max(1, round(h.total_plan * 0.10)) if h.has_autonomous and h.total_plan > 1 else 0
         quota_total = round(h.total_plan * 0.50)
         if auto_quota + quota_total >= h.total_plan:
             quota_total = max(0, h.total_plan - auto_quota - 1)
@@ -400,9 +404,9 @@ def generate_dataset(
 
 PRESETS: dict[str, dict[str, Any]] = {
     "small": {"middle_count": 2, "high_count": 4, "candidate_count": 17, "g1": 720, "city_line": 600},
-    "medium": {"middle_count": 100, "high_count": 30, "candidate_count": 3000, "g1": 712, "city_line": 492},
-    "demo": {"middle_count": 300, "high_count": 60, "candidate_count": 20000, "g1": 712, "city_line": 492},
-    "full": {"middle_count": 500, "high_count": 150, "candidate_count": 150000, "g1": 712, "city_line": 492},
+    "medium": {"middle_count": 100, "high_count": 30, "candidate_count": 3000, "city_line": 492},
+    "demo": {"middle_count": 300, "high_count": 60, "candidate_count": 20000, "city_line": 492},
+    "full": {"middle_count": 500, "high_count": 150, "candidate_count": 150000, "city_line": 492},
 }
 
 
@@ -411,14 +415,4 @@ def generate_preset(preset: str, seed: int = 2026) -> Dataset:
         return load_fixture("small_main")
     if preset not in PRESETS:
         raise ValueError(f"未知预设：{preset}")
-    cfg = PRESETS[preset]
-    return generate_dataset(
-        seed=seed,
-        middle_count=cfg["middle_count"],
-        high_count=cfg["high_count"],
-        candidate_count=cfg["candidate_count"],
-        g1=cfg["g1"],
-        delta=40,
-        city_line=cfg["city_line"],
-        auto_g1=False,
-    )
+    return generate_dataset(seed=seed, **PRESETS[preset])

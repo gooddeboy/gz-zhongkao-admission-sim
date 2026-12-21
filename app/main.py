@@ -23,6 +23,7 @@ from .db import (
     DatasetLockedError,
     NotFoundError,
     RunStateError,
+    compare_previous_run,
     connect,
     create_run,
     dataset_counts,
@@ -101,9 +102,9 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 class RunCreate(BaseModel):
     year: Optional[int] = None
-    g1: int = Field(712, ge=0, le=750)
-    delta: int = Field(40, gt=0, le=200)
-    city_line: int = Field(492, ge=0, le=750)
+    g1: Optional[int] = Field(None, ge=0, le=750)
+    delta: Optional[int] = Field(None, gt=0, le=200)
+    city_line: Optional[int] = Field(None, ge=0, le=750)
     trace_level: str = "summary"
     note: str = ""
 
@@ -114,9 +115,9 @@ class GenerateRequest(BaseModel):
     middle_count: Optional[int] = None
     high_count: Optional[int] = None
     candidate_count: Optional[int] = None
-    g1: Optional[int] = None
-    delta: int = 40
-    city_line: Optional[int] = None
+    g1: Optional[int] = Field(None, ge=0, le=750)
+    delta: int = Field(40, gt=0, le=200)
+    city_line: Optional[int] = Field(None, ge=0, le=750)
     auto_g1: bool = False
     confirm_reset: bool = False
 
@@ -231,8 +232,18 @@ def create_app(
             for b in range(1, max_band + 1)
         ]
         locked_run = get_run(conn, m["locked_by_run_id"]) if m.get("locked_by_run_id") else None
+        score_rank = None
+        if counts["candidates"]:
+            rank = (counts["candidates"] + 9) // 10
+            score = conn.execute(
+                "SELECT score FROM candidates ORDER BY score DESC LIMIT 1 OFFSET ?", (rank - 1,)
+            ).fetchone()[0]
+            above = conn.execute("SELECT COUNT(*) FROM candidates WHERE score > ?", (score,)).fetchone()[0]
+            tied = conn.execute("SELECT COUNT(*) FROM candidates WHERE score = ?", (score,)).fetchone()[0]
+            score_rank = {"rank": rank, "score": score, "above": above, "tied": tied}
         return {
             "meta": m,
+            "score_rank": score_rank,
             "counts": counts,
             "defaults": defaults,
             "bands": bands,
@@ -272,7 +283,7 @@ def create_app(
                 middle_count=body.middle_count,
                 high_count=body.high_count,
                 candidate_count=body.candidate_count,
-                g1=body.g1 if body.g1 is not None else 712,
+                g1=body.g1,
                 delta=body.delta,
                 city_line=body.city_line if body.city_line is not None else 492,
                 auto_g1=body.auto_g1,
@@ -477,7 +488,10 @@ def create_app(
         meta_row = get_meta(conn)
         year = body.year or meta_row["year"]
         params = Params(
-            year=year, g1=body.g1, delta=body.delta, city_line=body.city_line,
+            year=year,
+            g1=body.g1 if body.g1 is not None else meta_row["default_g1"],
+            delta=body.delta if body.delta is not None else meta_row["default_delta"],
+            city_line=body.city_line if body.city_line is not None else meta_row["default_city_line"],
             trace_level=body.trace_level,
         )
         run = create_run(conn, params, note=body.note, snapshot_dir=app.state.snapshot_dir)
@@ -508,6 +522,10 @@ def create_app(
     @app.get("/api/runs/{run_id}/verify")
     def verify(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
         return verify_run_db(conn, run_id)
+
+    @app.get("/api/runs/{run_id}/compare-previous")
+    def compare_previous(run_id: int, conn: sqlite3.Connection = Depends(get_db)):
+        return compare_previous_run(conn, run_id)
 
     @app.get("/api/runs/{run_id}/candidates")
     def run_candidates(

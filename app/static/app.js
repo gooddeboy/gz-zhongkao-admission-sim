@@ -302,6 +302,7 @@
     const c = m.counts;
     const last = m.last_run;
     const params = m.defaults;
+    const rank = m.score_rank;
     const runs = await api("/api/runs?limit=6");
     const totalPlan = c.admission_plans;
     const locked = m.meta.locked;
@@ -341,6 +342,7 @@
         <div class="card">
           <div class="card-head"><div><div class="card-title">规则参数与梯度</div><div class="card-sub">G₁ = ${params.g1}，Δ = ${params.delta}，全市控制线 L = ${params.city_line}</div></div></div>
           <div class="card-body">
+            ${rank ? `<div class="small" style="margin-bottom:12px">前 10% 分数线 · 第 ${fmt(rank.rank)} 名为 <strong>${rank.score} 分</strong>，更高分 ${fmt(rank.above)} 人，同分 ${fmt(rank.tied)} 人。${rank.score !== params.g1 ? `本组数据单独设置 G₁ 为 ${params.g1} 分。` : ""}</div>` : ""}
             <div class="bars">
               ${m.bands.map((b) => `<div class="bar-row"><div class="bar-label">第 ${b.band} 梯度</div><div class="bar-track"><div class="bar-fill" style="width:${Math.max(8, 100 - (b.band - 1) * 12)}%"></div></div><div class="bar-meta">${esc(b.range)}</div></div>`).join("")}
             </div>
@@ -890,7 +892,8 @@
           <div class="field custom-field" style="display:none"><label>初中数</label><input name="middle_count" type="number" value="100" min="1"></div>
           <div class="field custom-field" style="display:none"><label>高中数</label><input name="high_count" type="number" value="30" min="1"></div>
           <div class="field custom-field" style="display:none"><label>考生数</label><input name="candidate_count" type="number" value="3000" min="1"></div>
-          <div class="field custom-field" style="display:none"><label>第一梯度线 G₁</label><input name="g1" type="number" value="712" min="0" max="750"></div>
+          <div class="field full"><div class="hint">随机数据按总分从高到低取前 10% 对应的分数作为第一梯度线，同分全部入档。人工小数据集使用固定的 720 分。</div></div>
+          <div class="field custom-field" style="display:none"><label>第一梯度线 G₁</label><input name="g1" type="number" placeholder="留空按前 10% 自动计算" min="0" max="750"></div>
           <div class="field custom-field" style="display:none"><label>全市控制线 L</label><input name="city_line" type="number" value="492" min="0" max="750"></div>
           <div class="field full"><label class="chip"><input type="checkbox" name="confirm_reset" checked> 我确认重置当前数据并删除历史运行</label></div>
         </form>`,
@@ -1003,6 +1006,7 @@
       api(`/api/runs/${runId}/transfers`),
     ]);
     state.run = run;
+    if (run.current_batch > 0) state.resultsRunId = run.id;
     state.progress = progress;
     state.transfers = transfers;
     if (state.runTab === "plans") {
@@ -1025,6 +1029,7 @@
         <div class="actions">
           ${canRun ? `<button class="btn btn-primary" onclick="App.executeNext(${run.id})">执行下一批</button><button class="btn btn-cyan" onclick="App.executeAll(${run.id})">完整运行</button>` : `<span class="badge badge-ok">运行已完成</span>`}
           <button class="btn" onclick="App.verifyRun(${run.id})">一致性校验</button>
+          ${run.status === "completed" ? `<button class="btn" onclick="App.comparePrevious(${run.id})">与上次运行对照</button>` : ""}
           <a class="btn" href="/api/runs/${run.id}/snapshot">下载输入快照</a>
         </div>
       </div>
@@ -1122,6 +1127,37 @@
       hideOverlay();
       toast("完整投档已完成", "ok");
       await renderRunDetail(runId);
+    } catch (err) {
+      hideOverlay();
+      toast(err.message, "bad");
+    }
+  };
+
+  App.comparePrevious = async (runId) => {
+    showOverlay("正在逐项对照两次运行…");
+    try {
+      const result = await api(`/api/runs/${runId}/compare-previous`);
+      hideOverlay();
+      if (!result.previous) {
+        openModal({
+          title: "还没有可对照的运行",
+          hideOk: true,
+          body: "请用同一批输入数据和相同的年份、梯度线、梯度间隔及控制线新建运行，完成四批后从新运行打开对照。无需重新生成数据。",
+        });
+        return;
+      }
+      const labels = {
+        run_candidate_summary: "逐人录取结果和最终原因",
+        run_admissions: "录取明细和计划内顺序",
+        run_plan_state: "各计划名额和录取人数",
+        run_transfers: "名额结转流水",
+      };
+      openModal({
+        title: result.matches ? "两次投档结果一致" : "两次投档结果存在差异",
+        hideOk: true,
+        body: `<p>对照同一输入和相同规则下的上次运行 <strong>${esc(result.previous.run_code)}</strong></p>
+          ${Object.entries(labels).map(([key, label]) => `<div class="stat-line"><span>${label}</span><strong>${result.checks[key] ? "一致" : "有差异"}</strong></div>`).join("")}`,
+      });
     } catch (err) {
       hideOverlay();
       toast(err.message, "bad");
