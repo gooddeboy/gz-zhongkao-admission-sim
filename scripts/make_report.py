@@ -22,6 +22,15 @@ ROOT = Path(__file__).resolve().parent.parent
 IMG = ROOT / "docs" / "images"
 OUT = ROOT / "docs" / "设计报告.docx"
 
+TEAM = [
+    ("唐邦洲", "32406300041", "gooddeboy",
+     "设计数据库和四批投档引擎，集成接口与首版页面，修复跨版本运行查询。", "50%"),
+    ("池宇辉", "32406300037", "ZhangDaing",
+     "重构前端，改进志愿生成，补充滑档案例预期和最低分倒挂分析。", "30%"),
+    ("罗贵楠", "32405300040", "Incar0s",
+     "优化批次执行、快照写入和统计查询，补充性能记录与回归测试。", "20%"),
+]
+
 FONT = "微软雅黑"
 MONO = "Consolas"
 INK = RGBColor(0x1F, 0x29, 0x37)
@@ -114,10 +123,12 @@ def add_table(doc: Document, headers, rows, widths=None, font_size: float = 9) -
     table = doc.add_table(rows=1, cols=len(headers))
     table.style = "Table Grid"
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     hdr = table.rows[0].cells
     for i, h in enumerate(headers):
         hdr[i].text = ""
         p = hdr[i].paragraphs[0]
+        p.paragraph_format.keep_with_next = True
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
         run = p.add_run(str(h))
         run.bold = True
@@ -166,7 +177,7 @@ def add_code(doc: Document, text: str) -> None:
 
 
 def cover(doc: Document) -> None:
-    for _ in range(3):
+    for _ in range(2):
         doc.add_paragraph()
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -200,15 +211,16 @@ def cover(doc: Document) -> None:
     run.font.color.rgb = MUTED
     set_east_asian(run)
 
-    for _ in range(4):
+    for _ in range(2):
         doc.add_paragraph()
 
     info = [
         ("课程名称", "软件系统开发实践"),
         ("项目名称", "简化广州中考公办高中录取模拟系统"),
-        ("组别 / 成员", "（请填写实际组别、成员姓名与学号）"),
-        ("指导教师", "（请填写）"),
-        ("完成日期", "2026 年 11 月"),
+        ("小组成员及学号", "\n".join(f"{name}　{student_id}" for name, student_id, *_ in TEAM)),
+        ("组别", ""),
+        ("指导教师", ""),
+        ("修订日期", "2026 年 12 月"),
     ]
     table = doc.add_table(rows=0, cols=2)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -230,7 +242,7 @@ def cover(doc: Document) -> None:
     doc.add_paragraph()
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = p.add_run("本报告中的姓名、学校、考号均为虚构数据，仅用于教学模拟。")
+    run = p.add_run("系统中的考生姓名、学校和考号均为虚构数据，仅用于教学模拟。")
     run.font.size = Pt(9)
     run.font.color.rgb = MUTED
     set_east_asian(run)
@@ -276,8 +288,8 @@ def abstract(doc: Document) -> None:
         "同分序号升序执行。第一批和第二批剩余名额分别结转至第三批统招计划，第三、第四批余缺不互转。"
         "系统采用 Python + FastAPI + SQLite + 原生前端实现，提供数据管理、CSV 导入与校验、按批/完整投档、"
         "计划余额与结转流水、考生结果解释、统计分析、CSV 导出以及两个高分滑档案例的志愿调整对照。"
-        "每次运行保存 gzip JSON 输入快照和 SHA-256，运行完成后锁定数据版本，保证历史结果可复现、"
-        "不叠加旧录取。系统通过 45 项 pytest 自动化测试和人工逐轮推演对照，覆盖梯度、志愿、同分、边界、"
+        "创建运行时保存 gzip JSON 输入快照和 SHA-256，并锁定数据版本，保证历史结果可复现、"
+        "不叠加旧录取。系统通过 74 项 pytest 自动化测试和人工逐轮推演对照，覆盖梯度、志愿、同分、边界、"
         "自主招生、跨批次排除、名额隔离、结转、不足额、统计口径、异常输入和重复运行等场景。"
     )
     p = doc.add_paragraph()
@@ -786,11 +798,11 @@ def chapter_testing(doc: Document) -> None:
     run = p.add_run("执行命令：")
     run.font.size = Pt(10.5)
     set_east_asian(run)
-    add_code(doc, "python -m pytest -q\n# 45 passed in 1.56s")
+    add_code(doc, "python -m pytest -q\n# 74 passed")
     add_bullets(
         doc,
         [
-            "45 项自动化测试全部通过；",
+            "74 项自动化测试全部通过；",
             "小数据集实际录取 16 人、未录取 1 人，与人工预期一致；",
             "第一批、第二批各结转 1 人，第三批 G02 有效计划 4 人；",
             "G02 第三批最低分 640、末位考生 C12/660/第 2 志愿；",
@@ -847,44 +859,35 @@ def chapter_deployment(doc: Document) -> None:
 
 def chapter_team(doc: Document) -> None:
     doc.add_heading("8 团队分工与阶段计划", level=1)
-    p = doc.add_paragraph()
-    run = p.add_run(
-        "最新版任务书允许每组 1–8 人，本组为 3 人。下表姓名、学号请替换为真实信息；"
-        "贡献占比为建议值，须根据实际投入调整，合计 100%。Git 提交作者应与分工表一致，"
-        "不得伪造协作记录。"
+    paragraph = doc.add_paragraph()
+    run = paragraph.add_run(
+        "下表根据主分支截至 5481558 的 19 条提交整理。贡献占比按各自承担的模块范围、"
+        "实现难度、测试和文档工作量估算，合计 100%。"
     )
-    run.font.size = Pt(10.5)
-    run.font.color.rgb = RGBColor(0x8A, 0x1C, 0x1C)
     set_east_asian(run)
-    p.paragraph_format.first_line_indent = Cm(0.74)
+    paragraph.paragraph_format.first_line_indent = Cm(0.74)
     add_table(
         doc,
-        ["成员", "角色", "负责模块", "建议占比"],
-        [
-            ("组长（待填写）", "项目经理 / 核心算法 / 系统集成",
-             "需求与规则、投档引擎、运行编排、快照与版本、Git 与最终集成", "40%"),
-            ("成员B（待填写）", "数据建模 / 数据管理 / 测试",
-             "ER 图与表结构、CRUD 与导入、数据校验、数据生成、pytest 测试", "30%"),
-            ("成员C（待填写）", "前端 / 统计与结果 / 文档部署",
-             "Web 界面、结果查询、统计导出、滑档案例页面、部署与演示材料", "30%"),
-        ],
-        widths=[3.6, 4.0, 8.0, 1.8],
-        font_size=8.8,
+        ["成员", "学号", "Git 署名", "主要工作", "贡献占比"],
+        TEAM,
+        widths=[1.6, 3.0, 2.5, 7.1, 2.0],
+        font_size=9,
     )
     add_table(
         doc,
-        ["阶段", "主要工作", "负责人", "交付物"],
+        ["阶段", "提交日期", "成员", "成果与代表提交"],
         [
-            ("需求与计划", "研读任务书、范围、用例、规则、分工", "组长", "需求与规则清单、阶段计划"),
-            ("建模与预测试", "ER 图、表结构、伪代码、小数据集与人工推演", "成员B / 组长", "数据库设计、人工预期"),
-            ("核心实现", "梯度、四批投档、名额隔离、结转、校验", "组长", "引擎与单元测试"),
-            ("系统集成", "API、数据库、生成、导入、快照、导出", "组长 / 成员B", "可运行后端"),
-            ("前端与联调", "数据管理、运行、结果、统计、案例", "成员C", "可演示 Web 系统"),
-            ("测试与修复", "必测场景、边界/异常、重复运行、性能", "成员B / 组长", "测试材料、缺陷修复"),
-            ("文档与交付", "设计报告、部署说明、演示脚本、Git 整理", "成员C / 组长", "最终提交包"),
+            ("核心开发", "2026-11-17", "唐邦洲", "四批投档和校验（f4f9b1c）、后端接口（89ba1d6）、首版页面与统计（ce0ada3）"),
+            ("界面调整", "2026-11-17", "池宇辉", "重构页面布局（ad56d8d），调整中文字体（882a445）"),
+            ("案例与分析", "2026-12-08", "池宇辉", "志愿分档生成、滑档推演和倒挂统计（59c3f78）"),
+            ("性能优化", "2026-12-14", "罗贵楠", "复用投档数据，减少重复查询，验证快照哈希并记录大规模测试结果（e4985db）"),
+            ("结果复核", "2026-12-18", "唐邦洲", "隔离历史运行输入，检查第三批结转目标（5481558）"),
         ],
-        widths=[3.0, 6.4, 2.4, 4.2],
+        widths=[2.3, 2.8, 1.8, 9.3],
     )
+    for row in doc.tables[-1].rows[:-1]:
+        for cell in row.cells:
+            cell.paragraphs[0].paragraph_format.keep_with_next = True
 
 
 def chapter_summary(doc: Document) -> None:
@@ -892,7 +895,7 @@ def chapter_summary(doc: Document) -> None:
     p = doc.add_paragraph()
     run = p.add_run(
         "本系统完成了任务书要求的核心流程：四批次投档、梯度优先、志愿轮次、同分排序、自主招生、名额分配隔离、"
-        "计划结转、结果解释、统计与导出，并通过小数据集人工推演和 45 项自动化测试验证。"
+        "计划结转、结果解释、统计与导出，并通过小数据集人工推演和 74 项自动化测试验证。"
         "实现过程中的主要难点是：保证“同梯度志愿优先”与“不同梯度梯度优先”的轮次顺序；"
         "第二批按初中隔离名额并按高中汇总结转；在按批执行时正确恢复计划状态；以及保证历史运行与输入版本的可复现性。"
     )

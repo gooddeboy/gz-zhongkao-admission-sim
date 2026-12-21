@@ -148,7 +148,7 @@ gz-zhongkao-admission-sim/
 - [测试材料与人工推演](docs/测试材料.md)
 - [部署说明](docs/部署说明.md)
 - [演示脚本](docs/演示脚本.md)
-- [团队分工与阶段计划（模板）](docs/团队分工与阶段计划.md)
+- [团队分工与阶段计划](docs/团队分工与阶段计划.md)
 - [AI 使用说明](docs/AI使用说明.md)
 - 设计报告：`docs/设计报告.docx`
 
